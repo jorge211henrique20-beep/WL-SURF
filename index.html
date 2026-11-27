@@ -89,33 +89,33 @@ function toggleRk(o){rkOpen=!!o;rk.style.display=o?'flex':'none';if(o)drawRk()}
 document.getElementById('rc').onclick=()=>toggleRk(0);
 document.getElementById('tr').onclick=()=>{rkTab='rec';drawRk()};
 document.getElementById('tw').onclick=()=>{rkTab='week';drawRk()};document.getElementById('ta').onclick=()=>{rkTab='all';drawRk()};
-(async()=>{
- try{
-  if(!window.claude){dbState='off';return}
-  const u=await claude.use('user'),db=await claude.use('db');
-  if(!u||!db){dbState='off';return}
-  UID=await u.id();
-  if(!UID){dbState='off';return}
-  DB=db;dbState='ok';
-  DB.collection('scores').where('week','==',weekId()).orderBy('time','desc').limit(100).onSnapshot(s=>{rows=s.docs.map(d=>d.data()).filter(r=>r.time>0);const m=rows.find(r=>r.uid===UID);if(m)myRec=Math.max(myRec,m.time);drawRk()},()=>{dbState='err';drawRk()});
-  DB.collection('alltime').orderBy('time','desc').limit(100).onSnapshot(s=>{rowsA=s.docs.map(d=>d.data()).filter(r=>r.time>0);const m=rowsA.find(r=>r.uid===UID);if(m)myAll=Math.max(myAll,m.time);drawRk()},()=>{});
-  const s=await DB.doc('scores/'+UID).get(),a=await DB.doc('alltime/'+UID).get();
-  if(s.exists&&s.data().week===weekId())myRec=Math.max(myRec,s.data().time||0);
-  if(a.exists)myAll=Math.max(myAll,a.data().time||0);
-  
- }catch(e){if(dbState=='wait')dbState='off'}
- drawRk();
-})().then(()=>{if(ME_KEY){checkGrant(ME_KEY);watchMail(ME_KEY)}});
-async function submitAll(sc){if(GUEST||!DB||!UID||sc<=myAll)return;try{await DB.doc('alltime/'+UID).set({uid:UID,name,time:sc,at:Date.now()});myAll=sc;drawRk()}catch(e){}}
-async function submit(sc){
- if(GUEST||!DB||!UID||sc<=0)return;
- try{
-  const ref=DB.doc('scores/'+UID),w=weekId(),s=await ref.get(),d=s.exists?s.data():null;
-  if(d&&d.week===w&&d.time>=sc){myRec=d.time;if(d.name!==name)await ref.update({name});drawRk();return}
-  await ref.set({uid:UID,name,time:sc,week:w,at:Date.now()});
-  myRec=sc;drawRk();
- }catch(e){}
+let TOK='';
+const SB_URL='https://cwnqdgjaozxytfhcnegp.supabase.co',SB_KEY='sb_publishable_Ic2Sx_04AdOHgd3KchnQfg_ZSb3-M-i';
+async function rpc(fn,args){
+ const r=await fetch(SB_URL+'/rest/v1/rpc/'+fn,{method:'POST',headers:{'Content-Type':'application/json',apikey:SB_KEY,Authorization:'Bearer '+SB_KEY},body:JSON.stringify(args||{})});
+ const t=await r.text();let j=null;try{j=t?JSON.parse(t):null}catch(e){}
+ if(!r.ok)throw new Error((j&&(j.message||j.hint))||('erro '+r.status));
+ return j;
 }
+async function rkPoll(){
+ try{
+  const [w,a]=await Promise.all([rpc('wl_ranking_week',{p_week:weekId()}),rpc('wl_ranking_all',{})]);
+  rows=w||[];rowsA=a||[];
+  if(TOK){
+   const m=await rpc('wl_my_best',{p_token:TOK,p_week:weekId()});
+   myRec=Math.max(myRec,m.week||0);myAll=Math.max(myAll,m.all||0);
+   const me=await rpc('wl_me_status',{p_token:TOK});
+   BANNED=!!me.banned;applyBan();
+  }
+  dbState='ok';
+ }catch(e){dbState='err'}
+ drawRk();
+}
+DB=true;dbState='ok';
+(async()=>{await rkPoll();setInterval(rkPoll,15000)})();
+
+async function submitAll(sc){sc=Math.round(sc);if(GUEST||!TOK||sc<=myAll)return;try{await rpc('wl_submit_alltime',{p_token:TOK,p_name:name,p_time:sc});myAll=sc;drawRk()}catch(e){}}
+async function submit(sc){sc=Math.round(sc);if(GUEST||!TOK||sc<=0)return;try{await rpc('wl_submit_week',{p_token:TOK,p_week:weekId(),p_name:name,p_time:sc});myRec=Math.max(myRec,sc);drawRk()}catch(e){}}
 let stats={c:0,g:0,t:0,sk:0};try{stats=Object.assign(stats,JSON.parse(localStorage.getItem('stats')))}catch(e){}
 const $=i=>document.getElementById(i),curName=()=>nm.value.trim()||'Jogador';
 function startGame(){if(BANNED)return;fsAuto();name=curName();try{localStorage.setItem('lastName',nm.value.trim())}catch(e){}nm.blur();reset();pq=false;st='play'}
@@ -509,22 +509,15 @@ const CODE_LIMIT=5;
 async function redeem(code){
  code=(code||'').trim().toUpperCase();
  if(!/^[A-Z0-9]{4}$/.test(code))return 'Código inválido.';
- if(!DB||!UID)return 'Sem conexão para colocar o código.';
+ if(!TOK)return 'Entre na sua conta para colocar o código.';
  try{
-  const c=await DB.doc('skincodes/'+code).get();
-  if(!c.exists)return 'Código inválido.';
-  const i=c.data().skin,skinName=SKINS[i].n;
-  if(UNL.includes(i))return 'Você já pegou essa skin ('+skinName+')!';
-  const claims=await queryDocs(DB.collection('codeclaims').where('code','==',code));
-  if(claims.some(x=>x.acc==ME_KEY)){
-   if(!UNL.includes(i))UNL.push(i);
-   await DB.collection('data/users/'+ME_KEY).doc('unlocks').set({skins:UNL});
-   return 'Você já pegou essa skin ('+skinName+')!';
-  }
-  if(claims.length>=CODE_LIMIT)return 'Este código já foi usado por '+CODE_LIMIT+' pessoas.';
-  await DB.doc('codeclaims/'+code+'_'+ME_KEY).set({code,uid:UID,acc:ME_KEY,name:curName(),skin:i,at:Date.now()});
-  UNL.push(i);
-  await DB.collection('data/users/'+ME_KEY).doc('unlocks').set({skins:UNL});
+  const r=await rpc('wl_redeem',{p_token:TOK,p_code:code,p_name:curName()});
+  if(r.status=='sessao')return 'Entre na sua conta para colocar o código.';
+  if(r.status=='invalido')return 'Código inválido.';
+  if(r.status=='limite')return 'Este código já foi usado por 5 pessoas.';
+  const skinName=SKINS[r.skin].n;
+  if(!UNL.includes(r.skin))UNL.push(r.skin);
+  if(r.status=='ja')return 'Você já pegou essa skin ('+skinName+')!';
   return 'Skin desbloqueada: '+skinName+'!';
  }catch(e){return 'Não foi possível colocar o código agora. Tente de novo.'}
 }
@@ -551,7 +544,7 @@ function admRender(){
   const c=ADMCONF;
   txt(c.revoke?'Tirar o painel de ADM de '+c.name+'?':(c.ban?'Tem certeza que quer banir '+c.name+'?':'Tem certeza que quer desbanir '+c.name+'?'));
   btn(c.revoke?'🗑️ Confirmar':(c.ban?'🚫 Confirmar banimento':'✅ Confirmar desbanimento'),async()=>{
-   try{if(c.revoke)await DB.doc('admins/'+c.uid).delete();else if(c.ban)await DB.doc('banned/'+c.uid).set({uid:c.uid,name:c.name,at:Date.now()});else await DB.doc('banned/'+c.uid).delete()}catch(e){}
+   try{if(c.revoke)await rpc('wl_admin_grant',{p_token:TOK,p_key:c.uid,p_grant:false});else await rpc('wl_admin_ban',{p_token:TOK,p_key:c.uid,p_ban:!!c.ban})}catch(e){}
    ADMCONF=null;admRender();
   });
   btn('Cancelar',()=>{ADMCONF=null;admRender()});
@@ -569,7 +562,7 @@ function admRender(){
   txt('Já entraram: '+S.total);txt('Online agora: '+S.on);txt('Offline: '+S.off);txt('Banidos: '+S.banned);back();
  }else if(ADMV=='gen'){
   txt('Escolha a skin do código:');
-  SKINS.forEach((s,i)=>btn(s.n,async()=>{ADMMSG='';const code=makeCode();try{await DB.doc('skincodes/'+code).set({code,skin:i,at:Date.now()});ADMLAST={code,skin:s.n}}catch(e){ADMLAST=null;ADMMSG='Erro ao gerar código.'}admRender()}));
+  SKINS.forEach((s,i)=>btn(s.n,async()=>{ADMMSG='';const code=makeCode();try{await rpc('wl_admin_gen_code',{p_token:TOK,p_code:code,p_skin:i});ADMLAST={code,skin:s.n}}catch(e){ADMLAST=null;ADMMSG='Erro ao gerar código.'}admRender()}));
   if(ADMLAST){
    txt('Código criado (toque para copiar):');
    const c=document.createElement('button');c.className='big';c.textContent=ADMLAST.code;
@@ -580,7 +573,7 @@ function admRender(){
   back();
  }else if(ADMV=='codes'){
   if(!ADMC.length)txt('Nenhum código criado.');
-  ADMC.forEach(c=>admRow(c.id+' · '+(SKINS[c.skin]?SKINS[c.skin].n:'?')+' · '+ADMCL.filter(x=>x.code==c.id).length+'/'+CODE_LIMIT,'Apagar',async()=>{try{await DB.doc('skincodes/'+c.id).delete()}catch(e){}}));
+  ADMC.forEach(c=>admRow(c.id+' · '+(SKINS[c.skin]?SKINS[c.skin].n:'?')+' · '+(c.claims||0)+'/'+CODE_LIMIT,'Apagar',async()=>{try{await rpc('wl_admin_del_code',{p_token:TOK,p_code:c.id})}catch(e){}}));
   back();
  }else if(ADMV=='players'){
   txt('Já entraram: '+S.total+' · Online: '+S.on+' · Offline: '+S.off);
@@ -609,16 +602,8 @@ $('bcode').onclick=()=>{$('cmsg').textContent='';$('cinp2').value='';st='code'};
 $('cback').onclick=()=>{st='menu'};
 $('cgo').onclick=async()=>{const v=$('cinp2').value;$('cmsg').textContent='…';$('cmsg').textContent=await redeem(v)};
 $('admx').onclick=()=>{ADMCONF=null;st='menu'};
-(async()=>{
- let t=0;while(!DB&&t++<100)await new Promise(r=>setTimeout(r,100));
- if(!DB)return;
- try{DB.collection('banned').onSnapshot(s=>{ADMB=s.docs.map(d=>({id:d.id,...d.data()}));BANNED=ADMB.some(x=>x.id==UID);applyBan();if(st=='adm')admRender()},()=>{})}catch(e){}
- await loadUnlocks();
- const beat=async()=>{if(!UID)return;try{await DB.doc('players/'+UID).set({uid:UID,name:curName(),last:Date.now()})}catch(e){}};
- beat();setInterval(beat,20000);
- try{const u=await claude.use('user');IS_OWNER=!!(u&&await Promise.resolve(u.isOwner()))}catch(e){}
- updateAdmin();
-})();
+(async()=>{await new Promise(r=>setTimeout(r,300));const beat=async()=>{if(!TOK)return;try{await rpc('wl_presence',{p_token:TOK,p_name:curName()})}catch(e){}};beat();setInterval(beat,20000)})();
+
 // ===== Conta, carregamento e redes sociais (WL SURF) =====
 // Preencha aqui os nomes e links. Itens sem nome e sem link não aparecem na tela.
 const WL={
@@ -650,38 +635,37 @@ function showAuth(v){
 }
 function playGuest(){GUEST=true;UNL=[];setVip(false);ADM_LOCAL=false;updateAdmin();ME_KEY='';MAILS=[];nm.value='Convidado';enterLoad()}
 async function sha(t){const d=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(t));return [...new Uint8Array(d)].map(b=>b.toString(16).padStart(2,'0')).join('')}
-async function accGet(u){
- if(DB){try{const s=await DB.doc('accounts/'+u).get();return s.exists?s.data():null}catch(e){}}
- try{return JSON.parse(localStorage.getItem('acc_'+u))}catch(e){return null}
-}
-async function accSet(a){
- if(DB){try{await DB.doc('accounts/'+a.user).set(a);return true}catch(e){}}
- try{localStorage.setItem('acc_'+a.user,JSON.stringify(a));return true}catch(e){return false}
-}
 async function doAuth(){
  const user=$('auser').value.trim(),pass=$('apass').value,email=$('aemail').value.trim().toLowerCase();
  const msg=m=>{$('amsg').textContent=m};
  if(!/^[A-Za-z0-9_]{3,12}$/.test(user))return msg('Usuário: de 3 a 12 letras, números ou _.');
  if(!/^\d{6}$/.test(pass))return msg('A senha precisa ter exatamente 6 dígitos.');
  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))return msg('Digite um e-mail válido.');
- const key=user.toLowerCase();
  try{
-  const found=await accGet(key);
-  let disp=user;
-  if(AUTH_MODE=='create'){
-   if(found)return msg('Esse usuário já existe.');
-   const salt=Math.random().toString(36).slice(2,10);
-   if(!(await accSet({user:key,display:user,email,salt,hash:await sha(salt+':'+pass),at:Date.now()})))return msg('Não foi possível criar a conta.');
-  }else{
-   if(!found)return msg('Usuário não encontrado.');
-   if((found.email||'').toLowerCase()!==email||found.hash!==await sha(found.salt+':'+pass))return msg('E-mail, senha ou usuário não conferem.');
-   disp=found.display;
-  }
-  GUEST=false;
-  setVip(await vipCheck(email,pass));checkGrant(key);watchMail(key);
-  nm.value=disp;$('apass').value='';saveSession(key,disp);loadUnlocks();
+  const r=AUTH_MODE=='create'
+   ?await rpc('wl_register',{p_user:user,p_email:email,p_pass:pass,p_display:user})
+   :await rpc('wl_login',{p_user:user,p_email:email,p_pass:pass});
+  $('apass').value='';
+  startSession(r);
   enterLoad();
- }catch(e){msg('Erro ao acessar a conta. Tente de novo.')}
+ }catch(e){
+  const t=String(e.message||'');
+  msg(t.includes('usuario_existe')?'Esse usuário já existe.'
+   :t.includes('email_existe')?'Esse e-mail já tem uma conta.'
+   :t.includes('credenciais')?'E-mail, senha ou usuário não conferem.'
+   :t.includes('senha_invalida')?'A senha precisa ter exatamente 6 dígitos.'
+   :'Não foi possível acessar agora. Tente de novo.');
+ }
+}
+function startSession(r){
+ GUEST=false;TOK=r.token;UID=r.key;ME_KEY=r.key;
+ nm.value=r.display||r.key;
+ saveSession(r.key,r.display||r.key,r.token);
+ loadRead();
+ loadUnlocks();
+ mailPoll();
+ checkGrant();
+ rkPoll();
 }
 $('ago').onclick=doAuth;
 $('apass').addEventListener('keydown',e=>{if(e.key=='Enter')doAuth()});
@@ -694,44 +678,45 @@ const VIP_HASH='e20ac0000174d716b2fc2ef24959ecf6d353a379095450f60c40476a44bcd75c
 let ADMSUBS=false,ADMG=[],ADM_GRANT=false,VIPON=false,ADM_LOCAL=false;
 async function vipCheck(email,pass){return (await sha((email||'').toLowerCase()+'|'+pass))===VIP_HASH}
 function setVip(v){VIPON=!!v;try{localStorage.setItem('wlvip',VIPON?'1':'')}catch(e){}}
-function startAdminSubs(){
- if(ADMSUBS||!DB)return;ADMSUBS=true;
- try{DB.collection('players').limit(1000).onSnapshot(s=>{ADMP=s.docs.map(d=>({uid:d.id,...d.data()}));if(st=='adm')admRender()},()=>{})}catch(e){}
- try{DB.collection('skincodes').limit(500).onSnapshot(s=>{ADMC=s.docs.map(d=>({id:d.id,...d.data()}));if(st=='adm')admRender()},()=>{})}catch(e){}
- try{DB.collection('codeclaims').limit(2000).onSnapshot(s=>{ADMCL=s.docs.map(d=>({id:d.id,...d.data()}));if(st=='adm')admRender()},()=>{})}catch(e){}
- try{DB.collection('admins').limit(200).onSnapshot(s=>{ADMG=s.docs.map(d=>({id:d.id,...d.data()}));if(st=='adm')admRender()},()=>{})}catch(e){}
- setInterval(()=>{if(st=='adm')admRender()},5000);
-}
 function updateAdmin(){const ok=ADM_LOCAL;$('badm').style.display=ok?'':'none';if(ok)startAdminSubs()}
-async function checkGrant(key){
+async function checkGrant(){
  ADM_GRANT=false;
- if(DB&&key){try{const s=await DB.doc('admins/'+key).get();ADM_GRANT=s.exists}catch(e){}}
- ADM_LOCAL=VIPON||ADM_GRANT;updateAdmin();
+ if(!TOK){ADM_LOCAL=false;updateAdmin();return}
+ try{ADM_LOCAL=!!(await rpc('wl_is_admin',{p_token:TOK}))}catch(e){ADM_LOCAL=false}
+ updateAdmin();
 }
+async function admPoll(){
+ if(!TOK||!ADM_LOCAL)return;
+ try{
+  const o=await rpc('wl_admin_overview',{p_token:TOK});
+  ADMP=o.players||[];ADMC=o.codes||[];
+  ADMB=(o.banned||[]).map(x=>({id:x.id,name:x.name}));
+  ADMG=(o.admins||[]).map(x=>({id:x.id}));
+ }catch(e){}
+ if(st=='adm')admRender();
+}
+function startAdminSubs(){if(ADMSUBS)return;ADMSUBS=true;admPoll();setInterval(admPoll,5000)}
 $('gsend').onclick=async()=>{
  const k=$('gusr').value.trim().toLowerCase(),m=t=>{$('gmsg').textContent=t};
  if(!/^[a-z0-9_]{3,12}$/.test(k))return m('Usuário inválido.');
- const acc=await accGet(k);
+ const acc=true;
  if(!acc)return m('Esse usuário não existe.');
- try{await DB.doc('admins/'+k).set({user:k,at:Date.now()});await sendMail(k,'Painel de ADM','Você recebeu o painel de ADM. Agora o botão ADM aparece no menu.');$('gusr').value='';m('Painel de ADM enviado para '+k+'!')}
+ try{await rpc('wl_admin_grant',{p_token:TOK,p_key:k,p_grant:true});$('gusr').value='';m('Painel de ADM enviado para '+k+'!')}
  catch(e){m('Não foi possível enviar agora.')}
 };
 // ===== Correio e avisos =====
 let MAILS=[],ME_KEY='',READ=[];
-function sendMail(to,title,text){return DB.collection('mail').doc(Date.now().toString(36)+Math.random().toString(36).slice(2,7)).set({to,title,text,from:'ADM',at:Date.now()})}
+function sendMail(){return null}
 function loadRead(){try{READ=JSON.parse(localStorage.getItem('wlread_'+ME_KEY)||'[]')}catch(e){READ=[]}}
 function saveRead(){try{localStorage.setItem('wlread_'+ME_KEY,JSON.stringify(READ))}catch(e){}}
 function unreadCount(){return MAILS.filter(m=>!READ.includes(m.id)).length}
 function updateMailDot(){$('mdot').style.display=unreadCount()?'':'none'}
-function watchMail(key){
- ME_KEY=key;loadRead();updateMailDot();
- if(!DB||!key)return;
- try{DB.collection('mail').where('to','==',key).limit(200).onSnapshot(s=>{
-  if(ME_KEY!==key)return;
-  MAILS=s.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>(b.at||0)-(a.at||0));
-  updateMailDot();if(st=='mail')renderMail();
- },()=>{})}catch(e){}
+function watchMail(key){ME_KEY=key;loadRead();updateMailDot();mailPoll()}
+async function mailPoll(){
+ if(!TOK)return;
+ try{const l=await rpc('wl_mail_list',{p_token:TOK});MAILS=(l||[]).sort((a,b)=>(b.at||0)-(a.at||0));updateMailDot();if(st=='mail')renderMail()}catch(e){}
 }
+setInterval(mailPoll,15000);
 function renderMail(){
  const box=$('mlst');box.textContent='';
  if(!MAILS.length){const p=document.createElement('p');p.className='sub';p.textContent='Nenhuma mensagem ainda.';box.appendChild(p);return}
@@ -752,25 +737,29 @@ $('asend').onclick=async()=>{
  if(!/^[a-z0-9_]{3,12}$/.test(k))return m('Usuário inválido.');
  if(!t)return m('Escreva o aviso.');
  if(!DB)return m('Sem conexão para enviar.');
- const acc=await accGet(k);
+ const acc=true;
  if(!acc)return m('Esse usuário não existe.');
- try{await sendMail(k,'Aviso',t);$('atxt').value='';m('Aviso enviado para '+k+'!')}
+ try{await rpc('wl_admin_send_mail',{p_token:TOK,p_to:k,p_text:t});$('atxt').value='';m('Aviso enviado para '+k+'!')}
  catch(e){m('Não foi possível enviar agora.')}
 };
-async function loadUnlocks(){UNL=[];if(!DB||!ME_KEY)return;try{const s=await DB.collection('data/users/'+ME_KEY).doc('unlocks').get();if(s.exists)UNL=s.data().skins||[]}catch(e){}}
-function saveSession(k,d){try{localStorage.setItem('wlsess',JSON.stringify({key:k,display:d,at:Date.now()}))}catch(e){}}
-function touchSession(){try{const S=JSON.parse(localStorage.getItem('wlsess')||'null');if(S&&S.key){S.at=Date.now();localStorage.setItem('wlsess',JSON.stringify(S))}}catch(e){}}
-function resumeSession(){
+async function loadUnlocks(){UNL=[];if(!TOK)return;try{UNL=(await rpc('wl_get_unlocks',{p_token:TOK}))||[]}catch(e){}}
+function saveSession(k,d,t){try{localStorage.setItem('wlsess',JSON.stringify({key:k,display:d,token:t,at:Date.now()}))}catch(e){}}
+function clearSession(){try{localStorage.removeItem('wlsess')}catch(e){}}
+function touchSession(){try{const S=JSON.parse(localStorage.getItem('wlsess')||'null');if(S){S.at=Date.now();localStorage.setItem('wlsess',JSON.stringify(S))}}catch(e){}}
+async function resumeSession(){
  let S=null;try{S=JSON.parse(localStorage.getItem('wlsess')||'null')}catch(e){}
- if(!S||!S.key||Date.now()-(S.at||0)>2*864e5)return;
- ME_KEY=S.key;GUEST=false;nm.value=S.display||S.key;
- try{VIPON=localStorage.getItem('wlvip')==='1'}catch(e){}
- touchSession();
- enterLoad();
+ if(!S||!S.token||Date.now()-(S.at||0)>2*864e5){clearSession();return}
+ try{
+  const r=await rpc('wl_resume',{p_token:S.token});
+  startSession({token:S.token,key:r.key,display:r.display,is_owner:r.is_owner});
+  touchSession();
+  enterLoad();
+ }catch(e){clearSession()}
 }
 function logout(){
- try{localStorage.removeItem('wlsess')}catch(e){}
- GUEST=false;ME_KEY='';UNL=[];MAILS=[];READ=[];setVip(false);ADM_LOCAL=false;ADM_GRANT=false;updateAdmin();
+ if(TOK){rpc('wl_logout',{p_token:TOK}).catch(()=>{})}
+ clearSession();
+ GUEST=false;TOK='';UID='';ME_KEY='';UNL=[];MAILS=[];READ=[];BANNED=false;ADM_LOCAL=false;ADM_GRANT=false;updateAdmin();
  nm.value='';$('mdot').style.display='none';$('set').style.display='none';
  st='auth';showAuth('choice');
 }
